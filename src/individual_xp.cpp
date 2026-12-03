@@ -59,6 +59,17 @@ public:
         individualXp.OneRateXP = sConfigMgr->GetOption<float>("IndividualXp.Tofu.OneRateXP", 1.0f);
         individualXp.QuestOnlyXP = sConfigMgr->GetOption<float>("IndividualXp.Tofu.QuestOnlyXP", 2.0f);
     }
+
+    // Tofu Worldview: the core hands a deleted character's GUID to the next new character after a restart, so rows of characters that no longer exist are removed before anyone logs in. Covers rows left from before the delete hook existed and characters deleted by plain SQL (playerbots' random bot account reset).
+    void OnStartup() override
+    {
+        QueryResult result = CharacterDatabase.Query("SELECT COUNT(*) FROM `individualxp` i LEFT JOIN `characters` c ON c.`guid` = i.`CharacterGUID` WHERE c.`guid` IS NULL");
+        uint64 const count = result ? (*result)[0].Get<uint64>() : 0;
+        if (!count)
+            return;
+        CharacterDatabase.DirectExecute("DELETE i FROM `individualxp` i LEFT JOIN `characters` c ON c.`guid` = i.`CharacterGUID` WHERE c.`guid` IS NULL");
+        LOG_INFO("module", "IndividualXP: removed {} XP rate row(s) of deleted characters.", count);
+    }
 };
 
 static bool ChallengeActive(Player* player, int32 index)
@@ -187,6 +198,12 @@ public:
         {
             CharacterDatabase.DirectExecute("REPLACE INTO `individualxp` (`CharacterGUID`, `XPRate`) VALUES ('{}', '{}');", player->GetGUID().GetCounter(), data->XPRate);
         }
+    }
+
+    // Tofu Worldview: runs inside the core's character-delete transaction, so the rate row goes with the character and a reused GUID starts at the default rate.
+    void OnPlayerDeleteFromDB(CharacterDatabaseTransaction trans, uint32 guid) override
+    {
+        trans->Append("DELETE FROM `individualxp` WHERE `CharacterGUID` = {}", guid);
     }
 
     void OnPlayerGiveXP(Player* player, uint32& amount, Unit* /*victim*/, uint8 /*xpSource*/) override
